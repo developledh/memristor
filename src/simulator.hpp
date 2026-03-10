@@ -39,14 +39,58 @@ public:
 		Poisson_solver poisson_solver{poisson_mesh_, poisson_tags_, core_potential_};
 		poisson_solver.init();
 
+		// Pulse IV waveform segments: {v_start, v_end, duration}
+		// Each segment is a linear ramp or hold; voltage_at(t) interpolates linearly.
+		struct PulseSegment
+		{
+			double v_start, v_end, duration;
+			double voltage_at(double t) const
+			{
+				if (duration <= 0)
+					return v_end;
+				return v_start + std::clamp(t / duration, 0.0, 1.0) * (v_end - v_start);
+			}
+		};
+
+		const auto Vs  = params::set_voltage;
+		const auto Vr  = params::reset_voltage;
+		const auto Vrd = params::read_voltage;
+		const auto rr  = params::pulse_ramp_rate;
+		const auto ts  = params::set_duration;
+		const auto tr  = params::reset_duration;
+		const auto trd = params::read_duration;
+
+		// Minimum segment duration: at least one MC step so no segment is skipped.
+		// Needed when ramp_rate is high and V_read is small (Vrd/rr < max_step_duration).
+		const auto min_dur = params::max_step_duration;
+		const auto ramp = [&](double dV) { return std::max(std::abs(dV) / rr, min_dur); };
+
+		// SET → READ → RESET → READ cycle (12 segments, indices 0–11)
+		const std::vector<PulseSegment> pulse_segs = {
+			{0,   Vs,  ramp(Vs)},   // 0: ramp up   to V_set
+			{Vs,  Vs,  ts},         // 1: hold      V_set (SET pulse)
+			{Vs,  0,   ramp(Vs)},   // 2: ramp down to 0
+			{0,   Vrd, ramp(Vrd)},  // 3: ramp up   to V_read
+			{Vrd, Vrd, trd},        // 4: hold      V_read (read after SET)
+			{Vrd, 0,   ramp(Vrd)},  // 5: ramp down to 0
+			{0,   Vr,  ramp(Vr)},   // 6: ramp down to V_reset (negative)
+			{Vr,  Vr,  tr},         // 7: hold      V_reset (RESET pulse)
+			{Vr,  0,   ramp(Vr)},   // 8: ramp back to 0
+			{0,   Vrd, ramp(Vrd)},  // 9: ramp up   to V_read
+			{Vrd, Vrd, trd},        // 10: hold     V_read (read after RESET)
+			{Vrd, 0,   ramp(Vrd)},  // 11: ramp down to 0
+		};
+
 		// Step 2
 		double external_bias = 0;
 		double lim_resistance = 0;
 		double time = 0;
-		unsigned int sweep = 0;
+
+		std::size_t pulse_seg_idx = 0;
+		double      pulse_elapsed = 0;
 
 		std::vector<unsigned int> filament_shape(grid_size_z_);
-		std::vector<double> biases, currents, time_steps;
+		std::vector<double> biases, currents, time_steps, seg_indices;
 
 		Printer printer{std::cout};
 
@@ -105,11 +149,13 @@ public:
 				biases.push_back(esu::au::to_volt(bias_));
 				currents.push_back(esu::au::to_amp(current) / 1e-6);
 				time_steps.push_back(time_step);
+				seg_indices.push_back(static_cast<double>(pulse_seg_idx));
 
 				esl::Matfile_writer mw("mat/iv.mat");
 				mw.write("v", biases);
 				mw.write("i", currents);
 				mw.write("t", time_steps);
+				mw.write("seg", seg_indices);
 
 				auto name = std::to_string(i);
 				if (name.length() < 3)
@@ -120,20 +166,23 @@ public:
 				heat_solver.write("mat/h" + name + ".mat");
 			}
 
-			// Step 8
-			external_bias += (sweep == 1 ? -1 : 1) * time_step * params::bias_sweep_rate;
+			// Step 8: advance pulse state machine
+			pulse_elapsed += time_step;
+			while (pulse_seg_idx < pulse_segs.size() &&
+			       pulse_elapsed >= pulse_segs[pulse_seg_idx].duration)
+			{
+				pulse_elapsed -= pulse_segs[pulse_seg_idx].duration;
+				++pulse_seg_idx;
+			}
 
+			if (pulse_seg_idx >= pulse_segs.size())
+				break;
+
+			external_bias = pulse_segs[pulse_seg_idx].voltage_at(pulse_elapsed);
 			lim_resistance = limiting_resistance(external_bias);
 			bias_ = external_bias - lim_resistance * current;
 
 			time += time_step;
-
-			if (external_bias >= params::max_bias)
-				sweep = 1;
-			if (sweep == 1 && external_bias < -params::max_bias)
-				sweep = 2;
-			if (sweep == 2 && external_bias > 0)
-				break;
 		}
 	}
 

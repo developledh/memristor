@@ -67,16 +67,28 @@ inline constexpr auto thermal_conductivity = 3_watt / (1_m * 1_kelvin);
 inline constexpr auto heat_source_radius = 2_nm;
 
 //////////////////////////////////////////////////////////////////////
-/** Main simulation */
+/** Pulse IV parameters */
 
-// Bias voltage sweep speed
-inline constexpr auto bias_sweep_rate = 200_volt / 1_sec;
+// SET pulse amplitude
+inline constexpr auto set_voltage = 2.5_volt;
 
-// Maximum external bias voltage
-inline constexpr auto max_bias = 3.4_volt;
+// RESET pulse amplitude (negative, bipolar switching)
+inline constexpr auto reset_voltage = -2.0_volt;
 
-// Minimum external bias voltage
-//inline constexpr auto min_bias = 3.4_volt;
+// Non-destructive read voltage
+inline constexpr auto read_voltage = 0.1_volt;
+
+// Voltage ramp rate (rise / fall edges)
+inline constexpr auto pulse_ramp_rate = 1000_volt / 1_sec;
+
+// SET pulse plateau duration
+inline constexpr auto set_duration = 3e-3_sec;
+
+// RESET pulse plateau duration
+inline constexpr auto reset_duration = 3e-3_sec;
+
+// Read pulse plateau duration
+inline constexpr auto read_duration = 1e-3_sec;
 
 // Maximum current
 inline constexpr auto max_current = 25e-6_amp;
